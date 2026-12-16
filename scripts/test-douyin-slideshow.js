@@ -73,7 +73,7 @@ try {
   }
   try {
     assert.ok(pid, 'observed a live final ffmpeg encoder');
-    assert.match(fs.readFileSync(`/proc/${pid}/limits`,'utf8'), /Max address space\s+1073741824\s+1073741824/);
+    assert.match(fs.readFileSync(`/proc/${pid}/limits`,'utf8'), /Max address space\s+2147483648\s+2147483648/);
   } finally { active.abort(); }
   await rejected;
   for (let i = 0; i < 100 && fs.existsSync(`/proc/${pid}`); i++) await new Promise(resolve => setTimeout(resolve,10));

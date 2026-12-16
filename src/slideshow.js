@@ -96,7 +96,7 @@ export async function renderSlideshow({ images, audio, tempDir, signal, maxBytes
     // caller can safely remove its work directory and release concurrency slots.
     signal?.throwIfAborted();
     let failure, stdout;
-    const child = execFile('prlimit', ['--as=1073741824:1073741824', '--', tool, ...args], { ...opts, signal: undefined, env: { ...process.env, OPENBLAS_NUM_THREADS: '1', OMP_NUM_THREADS: '1' } }, (error, out) => { failure = error; stdout = out; });
+    const child = execFile('prlimit', ['--as=2147483648:2147483648', '--', tool, ...args], { ...opts, signal: undefined, env: { ...process.env, OPENBLAS_NUM_THREADS: '1', OMP_NUM_THREADS: '1' } }, (error, out) => { failure = error; stdout = out; });
     const abort = () => child.kill('SIGKILL');
     signal?.addEventListener('abort', abort, { once: true });
     child.once('close', () => {
