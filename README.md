@@ -1,16 +1,25 @@
-# OnePick
+<p align="center">
+  <img src="public/logo.svg" alt="OnePick logo" width="136" height="136" />
+</p>
 
-> 自托管的多平台媒体解析与下载工具，提供 Web UI、浏览器用户脚本和 iOS 快捷指令接入。
+<h1 align="center">OnePick</h1>
 
-[![Docker multi-arch](https://github.com/HughRyu/OnePick/actions/workflows/docker.yml/badge.svg)](https://github.com/HughRyu/OnePick/actions/workflows/docker.yml)
-[![Container](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-blue?logo=docker)](https://github.com/HughRyu/OnePick/pkgs/container/onepick)
+<p align="center">
+  <strong>One link, one pick.</strong><br />
+  自托管的多平台媒体解析与下载工具，提供 Web UI、浏览器用户脚本和 iOS 快捷指令接入。
+</p>
+
+<p align="center">
+  <a href="https://github.com/HughRyu/OnePick/actions/workflows/docker.yml"><img src="https://github.com/HughRyu/OnePick/actions/workflows/docker.yml/badge.svg" alt="Docker multi-arch" /></a>
+  <a href="https://github.com/HughRyu/OnePick/pkgs/container/onepick"><img src="https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-blue?logo=docker" alt="Container" /></a>
+</p>
 
 ## 功能
 
 - 多平台链接识别、短链展开、媒体解析与下载
 - Web 管理界面、Tampermonkey 用户脚本、iOS 快捷指令
 - 视频画质、音频及 iOS 相册兼容输出
-- Cookie / CookieCloud、按平台代理策略与运行状态维护
+- Cookie / CookieCloud 自动同步、候选 Cookie 真实验证、按平台代理策略与运行状态维护
 - 下载历史、站点统计及组件状态展示
 - SSRF 防护、登录认证、API Token 与敏感信息脱敏
 - Docker Compose 部署，GHCR 自动发布 `linux/amd64`、`linux/arm64` 镜像

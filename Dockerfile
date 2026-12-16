@@ -10,10 +10,11 @@ ENV PORT=3000
 ENV CHROMIUM_PATH=/usr/bin/chromium-browser
 RUN apk add --no-cache python3 py3-pip ffmpeg util-linux ca-certificates chromium nss freetype harfbuzz ttf-freefont \
   && python3 -m venv /opt/yt-dlp \
-  && /opt/yt-dlp/bin/pip install --no-cache-dir 'yt-dlp[default,curl-cffi]' \
+  && /opt/yt-dlp/bin/pip install --no-cache-dir --upgrade 'yt-dlp[default,curl-cffi]>=2026.12.12' 'yt-dlp-ejs>=0.9.0' \
   && ln -s /opt/yt-dlp/bin/yt-dlp /usr/local/bin/yt-dlp \
   && addgroup -S onepick \
-  && adduser -S -G onepick -h /app onepick
+  && adduser -S -G onepick -h /app onepick \
+  && chown -R onepick:onepick /opt/yt-dlp
 COPY --from=deps --chown=onepick:onepick /app/node_modules ./node_modules
 COPY --chown=onepick:onepick package*.json ./
 COPY --chown=onepick:onepick src ./src

@@ -316,12 +316,44 @@ async function saveCookie() {
   }
 }
 
+function cookieCheckMessage(response, payload = {}) {
+  const state = payload.ok === true
+    ? 'valid'
+    : (payload.state || (response.status === 429 ? 'rate-limited' : (response.status >= 500 ? 'unreachable' : 'unknown')));
+  const labels = {
+    valid: 'Cookie 有效（已通过站点接口真实验证）',
+    invalid: 'Cookie 未通过（已失效 / 未登录，或文件存在格式问题）',
+    unverified: '登录态未验证（仅结构、关键字段与有效期正常）',
+    unreachable: '无法连接校验接口（网络 / 代理 / 超时），本次未确认',
+    'rate-limited': '校验接口限流或风控，本次未确认',
+    unconfigured: '未配置 Cookie',
+    unknown: '未能确认 Cookie 登录态'
+  };
+  const reason = payload.reason || payload.error || (!response.ok ? `检查接口返回 HTTP ${response.status}。` : '');
+  const active = Number(payload.activeLines ?? payload.validLines ?? 0);
+  const lines = [
+    labels[state] || labels.unknown,
+    reason,
+    `Cookie 条目：${Number(payload.count || 0)}（未过期：${active}；格式异常：${Number(payload.invalidLines || 0)}；已过期：${Number(payload.expiredLines || 0)}）`
+  ];
+  if (Array.isArray(payload.expiredImportant) && payload.expiredImportant.length) {
+    lines.push(`已过期关键字段：${payload.expiredImportant.join('、')}`);
+  }
+  if (state !== 'valid' && Array.isArray(payload.missingImportant) && payload.missingImportant.length) {
+    lines.push(`当前未生效关键字段：${payload.missingImportant.join('、')}`);
+  }
+  if (payload.hint) lines.push(payload.hint);
+  return lines.filter(Boolean).join('\n');
+}
+
 async function checkCookie(platformId) {
-  const response = await fetch(`/api/cookies/${encodeURIComponent(platformId)}/check`);
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) { alert(payload.error || '检查失败'); return; }
-  const important = payload.important ? Object.entries(payload.important).map(([k,v]) => `${k}: ${v ? '✓' : '✗'}`).join('\n') : '';
-  alert(`${platformId} Cookie 检查\n有效条目：${payload.validLines || 0}\n无效条目：${payload.invalidLines || 0}\n总 Cookie：${payload.count || 0}${important ? '\n\n关键字段：\n' + important : ''}${payload.hint ? '\n\n提示：' + payload.hint : ''}`);
+  try {
+    const response = await fetch(`/api/cookies/${encodeURIComponent(platformId)}/check`);
+    const payload = await response.json().catch(() => ({}));
+    alert(`${platformId} Cookie 检查\n${cookieCheckMessage(response, payload)}`);
+  } catch (error) {
+    alert(`${platformId} Cookie 检查\n检查失败：${error.message}`);
+  }
 }
 
 async function deleteCookie(platformId) {

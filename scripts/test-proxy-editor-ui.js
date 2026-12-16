@@ -16,5 +16,7 @@ assert.match(env, /body:\s*JSON\.stringify\(\{\s*url,\s*backups,\s*keepBackupIds
 const server = fs.readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 assert.match(server, /req\.body\?\.useSavedMain\s*\?\s*config\.url/, 'proxy test API must resolve the saved main proxy server-side');
 assert.match(server, /mergeProxyBackups\([^)]*config\.backups/s, 'proxy test API must resolve saved backups server-side');
+assert.match(server, /Proxy-Authorization/, 'built-in proxy test must authenticate HTTP proxies with embedded credentials');
+assert.match(server, /decodeURIComponent\(proxy\.username/, 'proxy test credentials must be URL-decoded before Basic authentication');
 
 console.log('proxy editor UI tests passed');

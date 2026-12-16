@@ -119,18 +119,20 @@ try {
     config: {}, platformDomainMap: domainMap,
     cookieToNetscapeLine: cookie => `.youtube.com\tTRUE\t/\tTRUE\t0\t${cookie.name}\t${cookie.value}`,
     cookieFilePath: id => path.join(auditRoot, `stale-${id}.txt`), cookieDir: auditRoot,
-    fetchCookieCloudFn: async () => ({ cookie_data: { 'youtube.com': [{ name: 'SID', value: 'stale', domain: '.youtube.com' }] } }),
+    fetchCookieCloudFn: async () => ({ update_time: '2026-11-27T02:00:24.577Z', cookie_data: { 'youtube.com': [{ name: 'SID', value: 'stale', domain: '.youtube.com' }] } }),
     canCommit: () => ++commitChecks === 1
   });
   assert.equal(staleDuringPublish.stale, true, 'identity must be checked again at the publish boundary');
+  assert.equal(staleDuringPublish.sourceUpdatedAt, '2026-11-27T02:00:24.577Z', 'stale sync must still report the upstream snapshot timestamp');
   assert.equal(fs.existsSync(path.join(auditRoot, 'stale-youtube.txt')), false, 'identity changed after fetch must stop file publication');
 
-  await syncCookieCloudToFiles({
+  const published = await syncCookieCloudToFiles({
     config: {}, platformDomainMap: domainMap,
     cookieToNetscapeLine: cookie => `.youtube.com\tTRUE\t/\tTRUE\t0\t${cookie.name}\t${cookie.value}`,
     cookieFilePath: id => path.join(auditRoot, `${id}.txt`), cookieDir: auditRoot,
-    fetchCookieCloudFn: async () => ({ cookie_data: { 'youtube.com': [{ name: 'SID', value: 'masked', domain: '.youtube.com' }] } })
+    fetchCookieCloudFn: async () => ({ update_time: '2026-11-27T02:00:24.577Z', cookie_data: { 'youtube.com': [{ name: 'SID', value: 'masked', domain: '.youtube.com' }] } })
   });
+  assert.equal(published.sourceUpdatedAt, '2026-11-27T02:00:24.577Z', 'sync result must surface the upstream snapshot timestamp');
   const audit = fs.readFileSync(path.join(auditRoot, 'cookie-sync-audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepStrictEqual(audit[0], {
     at: audit[0].at, actor: 'cookiecloud', action: 'write-candidate', platform: 'youtube', outcome: 'written',

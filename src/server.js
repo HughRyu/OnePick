@@ -14,6 +14,8 @@ import { pipeline } from 'node:stream/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { parseMedia, listSupportedPlatforms, extractFirstUrl, detectPlatform } from './parsers/index.js';
+import { validateTwitterCookieText } from './parsers/twitter.js';
+import { inspectCookieText, validatePlatformCookieText } from './cookie-validation.js';
 import { assertPublicUrl, fetchPublicUrl, getCookieStatus, resolveRedirects, getCookieHeader, assertCookieForDownload, getDownloadCookieRequirementStatus, requiresCookieForDownload, getProxyStatus, getProxyConfig, validateProxyUrl, proxyEndpointKey, mergeProxyBackups, proxyConfigPath, getProxyArgs, planProxyChain, markPrimaryProxyUsed, isProxyFailoverError, normalizeParsePreferences, PLATFORM_PATTERNS, getPlatformProxyModes, defaultProxyModeForPlatform, shouldUseProxyForPlatform, downloadCookiePlatformForUrl, mediaRequestHeaders, hostMatchesDomain } from './parsers/shared.js';
 import { YTDLP_PLATFORMS, ytdlpDownloadExtraArgs } from './parsers/ytdlp-platforms.js';
 import { readCookieCloudConfig, writeCookieCloudConfig, clearCookieCloudConfig, syncCookieCloudToFiles, buildPlatformDomainMap, fetchCookieCloud, appendCookieSyncAudit, readCookieSyncAudit } from './cookiecloud.js';
@@ -239,7 +241,9 @@ async function runYtDlpUpdate(auto = false) {
   const pip = '/opt/yt-dlp/bin/pip';
   const pipExists = fs.existsSync(pip);
   const cmd = pipExists ? pip : 'pip';
-  const args = ['install', '--upgrade', '--no-cache-dir', 'yt-dlp'];
+  // yt-dlp[default] brings the matching yt-dlp-ejs package; upgrade it explicitly
+  // so the Node runtime challenge solver never stays on an older incompatible build.
+  const args = ['install', '--upgrade', '--no-cache-dir', 'yt-dlp[default,curl-cffi]', 'yt-dlp-ejs'];
   const { stdout, stderr } = await execFileAsync(cmd, args, { timeout: 120000, maxBuffer: 4 * 1024 * 1024 });
   const after = await commandVersion('yt-dlp');
   const out = String(stdout || '') + String(stderr || '');
@@ -850,15 +854,47 @@ app.get('/api/cookies/youtube/audit', (req, res) => {
   res.json({ ok: true, entries: readCookieSyncAudit(cookieDirPath(), req.query?.limit) });
 });
 
+function cookieCheckHttpStatus(result = {}) {
+  if (result.ok) return 200;
+  if (result.state === 'invalid' || result.state === 'unconfigured') return 422;
+  if (result.state === 'rate-limited') return 429;
+  if (result.state === 'unreachable') return 503;
+  return 200;
+}
+
 app.get('/api/cookies/:platform/check', async (req, res, next) => {
   try {
-    if (String(req.params.platform) === 'youtube') {
+    const platformId = String(req.params.platform || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (platformId === 'youtube') {
       const result = await checkYoutubeCookieConfiguration();
-      res.status(result.ok ? 200 : 422).json({ platform: 'youtube', ...result });
+      res.status(result.ok ? 200 : 422).json({ platform: 'youtube', ...result, verified: result.ok === true });
       return;
     }
-    const result = inspectCookieFile(req.params.platform);
-    res.json({ ok: result.exists && result.validLines > 0 && result.invalidLines === 0, platform: req.params.platform, ...result });
+    const filePath = cookieFilePath(platformId);
+    if (!fs.existsSync(filePath)) {
+      const summary = inspectCookieText('', platformId);
+      res.status(422).json({ ...summary, ok: false, verified: false, state: 'unconfigured', reason: `未配置 ${platformId} Cookie。` });
+      return;
+    }
+    const content = fs.readFileSync(filePath, 'utf8');
+    if (platformId === 'twitter') {
+      const summary = inspectCookieText(content, platformId);
+      const validation = await validateTwitterCookieText(content);
+      const result = {
+        ...summary,
+        ...validation,
+        platform: platformId,
+        verified: validation.ok === true,
+        expiredLines: summary.expiredLines,
+        activeLines: summary.activeLines,
+        applicableLines: summary.applicableLines,
+        activeApplicableLines: summary.activeApplicableLines
+      };
+      res.status(cookieCheckHttpStatus(result)).json(result);
+      return;
+    }
+    const result = await validatePlatformCookieText(content, platformId);
+    res.status(cookieCheckHttpStatus(result)).json(result);
   } catch (error) {
     next(error);
   }
@@ -1131,10 +1167,15 @@ async function testProxyUrl(url) {
   }
   const targetUrl = new URL(target);
   const client = proxy.protocol === 'https:' ? https : http;
+  const headers = { Host: targetUrl.host, 'User-Agent': 'OnePick-Proxy-Test/1.0' };
+  if (proxy.username || proxy.password) {
+    const credentials = `${decodeURIComponent(proxy.username || '')}:${decodeURIComponent(proxy.password || '')}`;
+    headers['Proxy-Authorization'] = `Basic ${Buffer.from(credentials).toString('base64')}`;
+  }
   return await new Promise(resolve => {
     const req = client.request({
       hostname: proxy.hostname, port: proxy.port || (proxy.protocol === 'https:' ? 443 : 80), method: 'GET', path: target, timeout: 10000,
-      headers: { Host: targetUrl.host, 'User-Agent': 'OnePick-Proxy-Test/1.0' }
+      headers
     }, res => {
       res.resume();
       res.on('end', () => {
@@ -1276,7 +1317,7 @@ function scheduleCookieCloudSync() {
       startedConfig = cur;
       if (!cur.enabled || !normalizeInterval(cur.intervalMinutes)) { scheduleCookieCloudSync(); return; }
       const result = await runCookieCloudSync(cur);
-      persistCookieCloudSyncResult(cur, { lastSync: new Date().toISOString(), lastResult: { ok: true, synced: result.synced, skipped: result.skipped, auto: true } });
+      persistCookieCloudSyncResult(cur, { lastSync: new Date().toISOString(), lastResult: { ok: true, synced: result.synced, skipped: result.skipped, sourceUpdatedAt: result.sourceUpdatedAt || null, auto: true } });
       appendHistory({
         kind: 'cookiecloud', ok: true,
         title: `定时同步 (${result.synced.length} 平台)`,
@@ -1349,7 +1390,7 @@ const youtubeCredentialRecovery = createYoutubeCredentialRecovery({
     }
     persistCookieCloudSyncResult(config, {
       lastSync: new Date().toISOString(),
-      lastResult: { ok: true, synced: result.synced, skipped: result.skipped, recovery: true }
+      lastResult: { ok: true, synced: result.synced, skipped: result.skipped, sourceUpdatedAt: result.sourceUpdatedAt || null, recovery: true }
     });
     return { ok: true, promoted: true, count: result.youtubePromotion.count };
   },
@@ -1482,7 +1523,7 @@ app.post('/api/cookiecloud', async (req, res, next) => {
       try {
         const result = await runCookieCloudSync(config);
         sync = result;
-        persistCookieCloudSyncResult(config, { lastSync: new Date().toISOString(), lastResult: { ok: true, synced: result.synced, skipped: result.skipped } });
+        persistCookieCloudSyncResult(config, { lastSync: new Date().toISOString(), lastResult: { ok: true, synced: result.synced, skipped: result.skipped, sourceUpdatedAt: result.sourceUpdatedAt || null } });
       } catch (error) {
         persistCookieCloudSyncResult(config, { lastResult: { ok: false, error: error.message } });
         sync = { error: error.message, synced: [], skipped: [] };
@@ -1532,9 +1573,9 @@ app.post('/api/cookiecloud/sync', async (req, res, next) => {
     }
     try {
       const result = await runCookieCloudSync(config);
-      persistCookieCloudSyncResult(config, { lastSync: new Date().toISOString(), lastResult: { ok: true, synced: result.synced, skipped: result.skipped } });
+      persistCookieCloudSyncResult(config, { lastSync: new Date().toISOString(), lastResult: { ok: true, synced: result.synced, skipped: result.skipped, sourceUpdatedAt: result.sourceUpdatedAt || null } });
       appendHistory({ kind: 'cookiecloud', ok: true, title: `cookiecloud sync (${result.synced.length} platforms)` });
-      res.json({ ok: true, synced: result.synced, skipped: result.skipped });
+      res.json({ ok: true, synced: result.synced, skipped: result.skipped, sourceUpdatedAt: result.sourceUpdatedAt || null });
     } catch (error) {
       persistCookieCloudSyncResult(config, { lastResult: { ok: false, error: error.message } });
       appendHistory({ kind: 'cookiecloud', ok: false, error: error.message });

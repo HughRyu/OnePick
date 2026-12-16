@@ -1,6 +1,6 @@
 {
   "name": "onepick-tools",
-  "version": "2.4.78",
+  "version": "2.4.82",
   "private": true,
   "description": "OnePick Tools - modular AI-butler utility toolbox.",
   "type": "module",
@@ -10,11 +10,11 @@
     "dev": "node --watch src/server.js",
     "douyin:diagnose": "node scripts/douyin-browser-diagnose.js",
     "verify:samples": "node scripts/verify-platform-samples.js",
-    "test:policy": "node scripts/test-parser-policy.js && node scripts/test-proxy-policy.js && node scripts/test-ytdlp-execution.js && node scripts/test-cookiecloud-state.js && node scripts/test-browser-download-policy.js && node scripts/test-no-ytdlp-policy.js",
+    "test:policy": "node scripts/test-parser-policy.js && node scripts/test-proxy-policy.js && node scripts/test-ytdlp-execution.js && node scripts/test-cookiecloud-state.js && node scripts/test-cookiecloud.js && node scripts/test-browser-download-policy.js && node scripts/test-no-ytdlp-policy.js",
     "test:twitter": "node scripts/test-twitter-parser.js && node scripts/test-twitter-cookie-lifecycle.js && node scripts/test-ytdlp-download-lifecycle.js",
     "test:twitter-time": "node scripts/test-twitter-download-time.js",
-    "test:youtube-cookie": "node scripts/test-youtube-cookie-lifecycle.js && node scripts/test-youtube-credential-recovery.js",
-    "test:security": "node scripts/test-security-hardening.js && node scripts/test-cookie-import.js && node scripts/test-proxy-editor-ui.js && node scripts/test-login-assets.js",
+    "test:youtube-cookie": "node scripts/test-youtube-cookie-lifecycle.js && node scripts/test-youtube-credential-recovery.js && node scripts/test-youtube-parser-profile.js",
+    "test:security": "node scripts/test-security-hardening.js && node scripts/test-cookie-import.js && node scripts/test-cookie-validation.js && node scripts/test-proxy-editor-ui.js && node scripts/test-login-assets.js",
     "test:shortcut": "node scripts/test-slideshow-route.js && node scripts/test-douyin-slideshow.js && node scripts/test-shortcut-regressions.js && node scripts/test-download-observability.js && node scripts/test-download-backpressure-events.js && node scripts/test-youtube-shorts-userscript.js && node scripts/test-douyin-shortcut-codec-policy.js && node scripts/test-douyin-image-parser.js && node scripts/test-douyin-share-parser.js && node scripts/test-douyin-video-fallback.js && node scripts/test-douyin-image-download-policy.js",
     "test": "npm run test:policy && npm run test:twitter && npm run test:youtube-cookie && npm run test:security && npm run test:shortcut"
   },

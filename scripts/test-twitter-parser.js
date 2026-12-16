@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { detectPlatform, listSupportedPlatforms, parseMedia } from '../src/parsers/index.js';
 import { ytdlpDownloadExtraArgs } from '../src/parsers/ytdlp-platforms.js';
-import { extractTwitterStatusId, parseTwitter } from '../src/parsers/twitter.js';
+import { extractTwitterStatusId, parseTwitter, validateTwitterCookieText } from '../src/parsers/twitter.js';
 assert.ok(ytdlpDownloadExtraArgs('twitter').includes('twitter:api=syndication'), 'anonymous download retains syndication');
 assert.ok(ytdlpDownloadExtraArgs('twitter', true).includes('twitter:api=graphql'), 'authenticated download uses GraphQL');
 
@@ -51,6 +51,7 @@ try {
   assert.equal(parsed.items[0].url, 'https://video.twimg.com/router-test-high.mp4');
   assert.equal(parsed.anonymous, true, 'dedicated X parser must report anonymous public-endpoint mode');
   assert.match(syndicationUrl, /cdn\.syndication\.twimg\.com\/tweet-result/);
+  assert.match(syndicationUrl, /[?&]token=[^&]+/, 'syndication request must include generated token');
 
   const worst = await parseMedia({ input: tweetUrl, preferences: { mode: 'video', quality: 'worst' } });
   assert.equal(worst.items[0].url, 'https://video.twimg.com/router-test-low.mp4', 'worst must choose the lowest bitrate MP4 variant');
@@ -171,6 +172,113 @@ try {
   assert.equal(fs.existsSync(fallbackArgs[fallbackArgs.indexOf('--cookies') + 1]), false, 'runtime cookies must be removed');
   for (const call of ytdlpFallbackCalls) assert.equal('Cookie' in (call.options.headers || {}), false);
   assert.equal(ytdlpFallbackCalls.length, 2, 'dedicated adapters must be tried before yt-dlp fallback');
+
+  const authFallbackCalls = [];
+  const authFallback = await parseTwitter({
+    url: tweetUrl,
+    platform: detectPlatform(tweetUrl),
+    preferences: { mode: 'video', quality: 'best' },
+    parseYtDlp: async (candidateUrl, args, _preferences, platformId) => {
+      authFallbackCalls.push([...args]);
+      assert.equal(platformId, 'twitter');
+      if (args.includes('--cookies')) throw new Error('ERROR: [twitter] Error(s) while querying API: Could not authenticate you (code 32)');
+      return {
+        engine: 'yt-dlp',
+        title: 'anonymous fallback',
+        author: 'example',
+        cover: '',
+        duration: null,
+        webpageUrl: candidateUrl,
+        items: [{
+          type: 'video',
+          url: 'https://video.twimg.com/anonymous.mp4',
+          filename: 'anonymous.mp4',
+          ext: 'mp4',
+          formatId: 'anonymous',
+          quality: '720p'
+        }]
+      };
+    }
+  });
+  assert.equal(authFallback.anonymous, true, 'anonymous retry must clear the authenticated flag');
+  assert.equal(authFallbackCalls.length, 2, 'auth failure must retry yt-dlp once without cookies');
+  assert.equal(authFallbackCalls[0].includes('--cookies'), true);
+  assert.ok(authFallbackCalls[0].includes('twitter:api=graphql'));
+  assert.equal(authFallbackCalls[1].includes('--cookies'), false);
+  assert.ok(authFallbackCalls[1].includes('twitter:api=syndication'));
+
+  const liveCookie = [
+    '# Netscape HTTP Cookie File',
+    '.x.com\tTRUE\t/\tTRUE\t2147483647\tauth_token\tfixture-auth-token',
+    '.x.com\tTRUE\t/\tTRUE\t2147483647\tct0\tfixture-csrf-token',
+    '.x.com\tTRUE\t/\tTRUE\t2147483647\ttwid\tu%3D12345',
+    '#HttpOnly_.x.com\tTRUE\t/\tTRUE\t2147483647\tguest_id\tguest-fixture',
+    '.twitter.com\tTRUE\t/\tTRUE\t2147483647\tother_cookie\tshould-not-be-sent-to-x'
+  ].join('\n');
+  const htmlSessionResponse = (status, url, body) => ({
+    status,
+    ok: status >= 200 && status < 300,
+    url,
+    headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+    text: async () => body
+  });
+  const loggedInHtml = '<!doctype html><script>window.__STATE__="{\\"viewerId\\":\\"12345\\",\\"viewerScreenName\\":\\"fixture\\"}";</script>';
+  const loggedOutHtml = '<!doctype html><title>X. It’s what’s happening / X</title>';
+  let checkRequest = null;
+  const validCheck = await validateTwitterCookieText(liveCookie, {
+    now: 1_800_000_000_000,
+    fetchImpl: async (url, options) => {
+      checkRequest = { url: String(url), options };
+      return htmlSessionResponse(200, 'https://x.com/home', loggedInHtml);
+    }
+  });
+  assert.equal(validCheck.ok, true, 'only an authenticated X session response may report valid');
+  assert.equal(validCheck.state, 'valid');
+  assert.equal(validCheck.verified, true);
+  assert.equal(validCheck.verification, 'x-home-session');
+  assert.equal(validCheck.applicableLines, 4);
+  assert.equal(validCheck.activeApplicableLines, 4);
+  assert.equal(checkRequest.url, 'https://x.com/home');
+  assert.equal(checkRequest.options.method, 'GET');
+  assert.equal(checkRequest.options.redirect, 'follow');
+  assert.equal(checkRequest.options.headers.authorization, undefined, 'HTML session probe must not send an API bearer');
+  assert.equal(checkRequest.options.headers['x-csrf-token'], undefined);
+  assert.match(checkRequest.options.headers.cookie, /auth_token=fixture-auth-token/);
+  assert.match(checkRequest.options.headers.cookie, /ct0=fixture-csrf-token/);
+  assert.match(checkRequest.options.headers.cookie, /guest_id=guest-fixture/, '#HttpOnly_ rows must still be sent');
+  assert.doesNotMatch(checkRequest.options.headers.cookie, /other_cookie/, 'cookies scoped only to twitter.com must not be sent to x.com');
+
+  const redirectCheck = await validateTwitterCookieText(liveCookie, {
+    now: 1_800_000_000_000,
+    fetchImpl: async () => htmlSessionResponse(200, 'https://x.com/', loggedOutHtml)
+  });
+  assert.equal(redirectCheck.ok, false, 'an anonymous home redirect must not be reported valid');
+  assert.equal(redirectCheck.state, 'invalid');
+  assert.equal(redirectCheck.httpStatus, 200);
+  assert.match(redirectCheck.reason, /未登录|失效/);
+
+  const rejectedCheck = await validateTwitterCookieText(liveCookie, {
+    now: 1_800_000_000_000,
+    fetchImpl: async () => htmlSessionResponse(401, 'https://x.com/home', 'Unauthorized')
+  });
+  assert.equal(rejectedCheck.ok, false);
+  assert.equal(rejectedCheck.state, 'invalid');
+  assert.equal(rejectedCheck.httpStatus, 401);
+
+  const missingMarkerCheck = await validateTwitterCookieText(liveCookie, {
+    now: 1_800_000_000_000,
+    fetchImpl: async () => htmlSessionResponse(200, 'https://x.com/home', '<html><body>unexpected page</body></html>')
+  });
+  assert.equal(missingMarkerCheck.ok, false, 'HTTP 200 without viewer markers must not be reported valid');
+  assert.equal(missingMarkerCheck.state, 'unverified');
+
+  const movedEndpointCheck = await validateTwitterCookieText(liveCookie, {
+    now: 1_800_000_000_000,
+    fetchImpl: async () => htmlSessionResponse(404, 'https://x.com/home', 'Not Found')
+  });
+  assert.equal(movedEndpointCheck.ok, false, 'an HTTP 404 must never be reported valid');
+  assert.equal(movedEndpointCheck.state, 'unknown');
+  assert.equal(movedEndpointCheck.httpStatus, 404);
 
   await assert.rejects(
     () => parseMedia({ input: 'https://x.com/someuser' }),

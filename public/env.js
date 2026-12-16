@@ -269,6 +269,18 @@ export async function loadEnvView(force = false) {
   }
 }
 
+function cookieCloudSourceStatus(sourceUpdatedAt, intervalMinutes = 180) {
+  if (!sourceUpdatedAt) return { text: '；未能读取 CookieCloud 快照时间', stale: false };
+  const updatedMs = Date.parse(sourceUpdatedAt);
+  if (!Number.isFinite(updatedMs)) return { text: '；CookieCloud 快照时间格式异常', stale: false };
+  const staleAfterMs = Math.max(Number(intervalMinutes) || 180, 60) * 2 * 60 * 1000;
+  const stale = Math.max(0, Date.now() - updatedMs) > staleAfterMs;
+  return {
+    text: `；CookieCloud 快照时间：${new Date(updatedMs).toLocaleString('zh-CN')}${stale ? '（上游长时间未更新，请检查浏览器 CookieCloud 扩展是否已上传）' : ''}`,
+    stale
+  };
+}
+
 function applyCookieCloudConfig(cc = {}) {
   const ccState = document.querySelector('#cookiecloud-state');
   if (ccState) ccState.textContent = cc.enabled ? '已启用' : '未启用';
@@ -280,6 +292,11 @@ function applyCookieCloudConfig(cc = {}) {
   if (p && cc.password) p.placeholder = '已保存（留空则不修改）';
   const iv = document.querySelector('#cc-interval');
   if (iv) iv.value = String(Number(cc.intervalMinutes) || 0);
+  const status = document.querySelector('#cc-status');
+  if (status && cc.lastSync) {
+    const source = cookieCloudSourceStatus(cc.lastResult?.sourceUpdatedAt, Number(cc.intervalMinutes) || 180);
+    status.textContent = `最近拉取：${new Date(cc.lastSync).toLocaleString('zh-CN')}${source.text}`;
+  }
 }
 
 function bindEnvActions() {
@@ -540,10 +557,11 @@ async function saveCookieCloud() {
       flashStatus('#cc-status', '已保存定时同步，但本次同步失败', 'warn');
     } else if (payload.sync) {
       const yt = payload.sync.youtubeLocal;
+      const source = cookieCloudSourceStatus(payload.sync.sourceUpdatedAt, intervalMinutes);
       if (yt && yt.important) {
         const missing = Object.entries(yt.important).filter(([, ok]) => !ok).map(([name]) => name);
-        flashStatus('#cc-status', `已启用，同步完成。YouTube ${missing.length ? '缺少：' + missing.join(', ') : '关键登录态完整'}`, missing.length ? 'warn' : 'ok');
-      } else flashStatus('#cc-status', '已启用，同步完成', 'ok');
+        flashStatus('#cc-status', `已启用，同步完成。YouTube ${missing.length ? '缺少：' + missing.join(', ') : '关键登录态完整'}${source.text}`, missing.length || source.stale ? 'warn' : 'ok');
+      } else flashStatus('#cc-status', `已启用，同步完成${source.text}`, source.stale ? 'warn' : 'ok');
     } else {
       flashStatus('#cc-status', '已保存。', 'ok');
     }
@@ -563,12 +581,14 @@ async function syncCookieCloud() {
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload.error || '同步失败');
     const yt = payload.youtubeLocal;
+    const interval = Number(document.querySelector('#cc-interval')?.value || runtimeCache?.cookieCloud?.intervalMinutes || 180);
+    const source = cookieCloudSourceStatus(payload.sourceUpdatedAt, interval);
     if (yt && yt.important) {
       const missing = Object.entries(yt.important).filter(([, ok]) => !ok).map(([name]) => name);
-      const msg = `同步完成。YouTube 本地 ${yt.count || 0} 条；域：${(yt.domains || []).join(', ') || '-'}；${missing.length ? '缺少：' + missing.join(', ') : '关键登录态完整'}`;
-      flashStatus('#cc-status', msg, missing.length ? 'warn' : 'ok');
+      const msg = `同步完成。YouTube 本地 ${yt.count || 0} 条；域：${(yt.domains || []).join(', ') || '-'}；${missing.length ? '缺少：' + missing.join(', ') : '关键登录态完整'}${source.text}`;
+      flashStatus('#cc-status', msg, missing.length || source.stale ? 'warn' : 'ok');
     } else {
-      flashStatus('#cc-status', '同步完成', 'ok');
+      flashStatus('#cc-status', `同步完成${source.text}`, source.stale ? 'warn' : 'ok');
     }
     loadEnvView(true);
   } catch (error) {
@@ -703,6 +723,39 @@ async function clearCookie() {
   }
 }
 
+function formatCookieCheckResult(response, payload = {}) {
+  const state = payload.ok === true
+    ? 'valid'
+    : (payload.state || (response.status === 429 ? 'rate-limited' : (response.status >= 500 ? 'unreachable' : 'unknown')));
+  const labels = {
+    valid: 'Cookie 有效（已通过站点接口真实验证）',
+    invalid: 'Cookie 未通过（已失效 / 未登录，或文件存在格式问题）',
+    unverified: '登录态未验证（仅结构、关键字段与有效期正常）',
+    unreachable: '无法连接校验接口（网络 / 代理 / 超时），本次未确认',
+    'rate-limited': '校验接口限流或风控，本次未确认',
+    unconfigured: '未配置 Cookie',
+    unknown: '未能确认 Cookie 登录态'
+  };
+  const reason = payload.reason || payload.error || (!response.ok ? `检查接口返回 HTTP ${response.status}。` : '');
+  const count = Number(payload.count || 0);
+  const active = Number(payload.activeLines ?? payload.validLines ?? 0);
+  const applicable = payload.activeApplicableLines ?? payload.applicableLines;
+  const lines = [
+    labels[state] || labels.unknown,
+    reason,
+    `Cookie 条目：${count}（未过期：${active}${applicable !== undefined ? `；适用于目标站点：${applicable}` : ''}）`,
+    `已过期：${Number(payload.expiredLines || 0)}；格式异常：${Number(payload.invalidLines || 0)}`
+  ];
+  if (Array.isArray(payload.expiredImportant) && payload.expiredImportant.length) {
+    lines.push(`已过期关键字段：${payload.expiredImportant.join('、')}`);
+  }
+  if (state !== 'valid' && Array.isArray(payload.missingImportant) && payload.missingImportant.length) {
+    lines.push(`当前未生效关键字段：${payload.missingImportant.join('、')}`);
+  }
+  if (payload.hint) lines.push(payload.hint);
+  return lines.filter(Boolean).join('\n');
+}
+
 async function checkCookie(platformId) {
   try {
     if (platformId === 'youtube') {
@@ -728,13 +781,8 @@ async function checkCookie(platformId) {
     }
     const response = await fetch(`/api/cookies/${encodeURIComponent(platformId)}/check`);
     const payload = await response.json().catch(() => ({}));
-    const ok = response.ok && payload.ok;
-    const details = [
-      `有效行：${payload.validLines || 0}`,
-      `异常行：${payload.invalidLines || 0}`,
-      payload.hint || ''
-    ].filter(Boolean).join('\n');
-    showInfoDialog(`${platformId} Cookie 检查`, `${ok ? 'Cookie 格式正常。' : 'Cookie 可能无效或未配置。'}\n${details}`);
+    showInfoDialog(`${platformId} Cookie 检查`, formatCookieCheckResult(response, payload));
+    loadEnvView(true);
   } catch (error) {
     showInfoDialog(`${platformId} Cookie 检查`, `检查失败：${error.message}`);
   }

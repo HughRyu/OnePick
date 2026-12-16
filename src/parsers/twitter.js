@@ -172,8 +172,13 @@ function twitterDiagnosticHint(message = '') {
   return '请确认推文包含公开媒体且代理出口可访问 X/Twitter；该专用解析器不会向第三方端点转发账户 Cookie。';
 }
 
+function twitterSyndicationToken(statusId = '') {
+  return ((Number(statusId) / 1e15) * Math.PI).toString(36).replace(/0+|\./g, '');
+}
+
 async function fetchSyndicationTweet(statusId) {
-  const endpoint = `https://cdn.syndication.twimg.com/tweet-result?id=${encodeURIComponent(statusId)}&lang=zh-cn`;
+  const token = twitterSyndicationToken(statusId);
+  const endpoint = `https://cdn.syndication.twimg.com/tweet-result?id=${encodeURIComponent(statusId)}&lang=zh-cn&token=${encodeURIComponent(token)}`;
   const headers = {
     'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
     'Accept': 'application/json,text/plain,*/*',
@@ -205,6 +210,224 @@ async function fetchVxTwitterTweet(url, statusId) {
   if (!response.ok) throw new Error(`vxtwitter HTTP ${response.status}`);
   try { return JSON.parse(text); } catch { throw new Error('vxtwitter did not return JSON'); }
 }
+
+function twitterCookieAuthFailure(error) {
+  return /Could not authenticate you|not authorized|unauthorized|HTTP Error 401|HTTP Error 403/i.test(String(error?.message || error || ''));
+}
+
+// X only renders the logged-in viewer state on its authenticated home page.
+const TWITTER_SESSION_URL = 'https://x.com/home';
+const TWITTER_COOKIE_REQUIRED_NAMES = ['auth_token', 'ct0', 'twid'];
+
+function twitterCookieDomainApplies(domain = '', host = 'x.com') {
+  const value = String(domain || '').trim().replace(/^\./, '').toLowerCase();
+  return Boolean(value) && (host === value || host.endsWith(`.${value}`));
+}
+
+function twitterCookiePathApplies(cookiePath = '', requestPath = '/home') {
+  const value = String(cookiePath || '/');
+  return requestPath === value || requestPath.startsWith(value.endsWith('/') ? value : `${value}/`);
+}
+
+function twitterCookieRows(text = '') {
+  const rows = [];
+  let invalidLines = 0;
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    if (!rawLine) continue;
+    const line = rawLine.startsWith('#HttpOnly_') ? rawLine.slice('#HttpOnly_'.length) : rawLine;
+    if (line.startsWith('#')) continue;
+    const parts = line.split('\t');
+    if (parts.length !== 7 || !parts[5]) {
+      invalidLines += 1;
+      continue;
+    }
+    const expires = Number(parts[4]);
+    rows.push({
+      domain: parts[0],
+      path: parts[2],
+      expires: Number.isFinite(expires) ? expires : 0,
+      name: parts[5],
+      value: String(parts[6] ?? '')
+    });
+  }
+  return { rows, invalidLines };
+}
+
+function twitterApiCookieCandidates(text = '', now = Date.now()) {
+  const { rows, invalidLines } = twitterCookieRows(text);
+  const nowSeconds = now / 1000;
+  const applicable = rows.filter(row =>
+    twitterCookieDomainApplies(row.domain) && twitterCookiePathApplies(row.path));
+  const usable = applicable.filter(row => !(row.expires > 0 && row.expires <= nowSeconds) && row.value !== '');
+  return { rows, invalidLines, applicable, usable };
+}
+
+/**
+ * Validate the X login represented by a Netscape cookie file against X's own
+ * authenticated home page. Structural checks never count as "valid": only a
+ * response carrying X's server-rendered logged-in viewer confirms the session.
+ *
+ * X's old v1.1 REST probe (api.x.com/1.1/account/settings.json) now returns
+ * HTTP 404 / code 34 even for a valid login, so it must not be used as a
+ * login-state check. X only renders `viewerId` and `viewerScreenName` on the
+ * home page when auth_token is accepted; anonymous requests land on "/" with
+ * no viewer markers.
+ */
+export async function validateTwitterCookieText(text = '', {
+  now = Date.now(),
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 15000,
+  endpoint = TWITTER_SESSION_URL
+} = {}) {
+  const nowSeconds = Math.floor(now / 1000);
+  const { rows, invalidLines, applicable, usable } = twitterApiCookieCandidates(text, now);
+  const names = new Set(usable.map(row => row.name));
+  const expiredNames = new Set(applicable.filter(row => row.expires > 0 && row.expires <= nowSeconds).map(row => row.name));
+  const missingImportant = TWITTER_COOKIE_REQUIRED_NAMES.filter(name => !names.has(name));
+  const expiredImportant = missingImportant.filter(name => expiredNames.has(name));
+  const base = {
+    count: rows.length,
+    validLines: rows.length,
+    invalidLines,
+    expiredLines: rows.filter(row => row.expires > 0 && row.expires <= nowSeconds).length,
+    activeLines: rows.filter(row => !(row.expires > 0 && row.expires <= nowSeconds) && row.value !== '').length,
+    applicableLines: applicable.length,
+    activeApplicableLines: usable.length,
+    domains: [...new Set(rows.map(row => row.domain))].sort(),
+    names: [...names].sort(),
+    important: Object.fromEntries(TWITTER_COOKIE_REQUIRED_NAMES.map(name => [name, names.has(name)])),
+    missingImportant,
+    expiredImportant,
+    verification: 'x-home-session',
+    checkedAt: new Date(now).toISOString()
+  };
+  const structural = {
+    ...base,
+    ok: false,
+    verified: false,
+    state: 'invalid',
+    reason: invalidLines > 0
+      ? `Cookie 文件有 ${invalidLines} 条格式异常，未发起登录态校验。`
+      : `缺少有效的 X 登录 Cookie：${missingImportant.join(', ')}。`
+  };
+  if (invalidLines > 0 || missingImportant.length) return structural;
+
+  // A browser sends only cookies whose domain/path match x.com/home. Prefer
+  // the more specific duplicate when the same name exists on host-only and
+  // parent domains. Cookies scoped only to twitter.com are not sent to x.com.
+  const selected = new Map();
+  for (const row of usable) {
+    const specificity = row.domain.replace(/^\./, '').length * 1000 + row.path.length;
+    const previous = selected.get(row.name);
+    if (!previous || specificity > previous.specificity) selected.set(row.name, { ...row, specificity });
+  }
+  const jar = [...selected.values()].map(row => `${row.name}=${row.value}`).join('; ');
+  const headers = {
+    'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+    'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    'referer': 'https://x.com/',
+    'cookie': jar
+  };
+  let response;
+  let rawBody = '';
+  try {
+    response = await fetchImpl(endpoint, {
+      method: 'GET',
+      headers,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    rawBody = await response.text();
+  } catch {
+    return {
+      ...base,
+      ok: false,
+      verified: false,
+      state: 'unreachable',
+      reason: '无法连接 X 登录态校验页面（网络或代理超时），本次不能确认 Cookie 是否有效。'
+    };
+  }
+
+  const status = Number(response.status || 0);
+  let finalUrl;
+  try {
+    finalUrl = new URL(response.url || endpoint);
+  } catch {
+    finalUrl = new URL(endpoint);
+  }
+  const finalHost = finalUrl.hostname.toLowerCase();
+  const finalPath = finalUrl.pathname || '/';
+  const isXHost = finalHost === 'x.com' || finalHost.endsWith('.x.com')
+    || finalHost === 'twitter.com' || finalHost.endsWith('.twitter.com');
+  // X embeds escaped JSON in the SSR page: \"viewerId\":\"...\",\"viewerScreenName\":\"...\".
+  // Anonymous and challenge responses do not contain either marker.
+  const viewerIdMatch = rawBody.match(/\\?"viewerId\\?"\s*:\s*\\?"([^"\\]+)/);
+  const viewerScreenNameMatch = rawBody.match(/\\?"viewerScreenName\\?"\s*:\s*\\?"([^"\\]+)/);
+  const hasViewer = Boolean(viewerIdMatch?.[1]?.trim() && viewerScreenNameMatch?.[1]?.trim());
+
+  if (status === 429) {
+    return {
+      ...base,
+      ok: false,
+      verified: false,
+      state: 'rate-limited',
+      httpStatus: status,
+      reason: 'X 校验页面返回限流（HTTP 429），本次无法确认 Cookie 登录态，请稍后重试。'
+    };
+  }
+  if (status === 401 || status === 403) {
+    return {
+      ...base,
+      ok: false,
+      verified: false,
+      state: 'invalid',
+      httpStatus: status,
+      reason: `X 拒绝了当前登录 Cookie（HTTP ${status}）。该快照中的 X 登录态已失效。`
+    };
+  }
+  if (status >= 200 && status < 300 && isXHost && hasViewer) {
+    return {
+      ...base,
+      ok: true,
+      verified: true,
+      state: 'valid',
+      httpStatus: status,
+      reason: '已通过 X 已登录首页会话真实验证，当前登录态有效。'
+    };
+  }
+  const loggedOutPath = finalPath === '/'
+    || /^\/(?:i\/flow\/login|i\/flow\/signup|i\/jf\/onboarding|login|account\/access)\b/i.test(finalPath);
+  if (status >= 200 && status < 300 && isXHost && loggedOutPath) {
+    return {
+      ...base,
+      ok: false,
+      verified: false,
+      state: 'invalid',
+      httpStatus: status,
+      reason: 'X 未返回已登录会话（被重定向到未登录首页或登录入口），该快照中的 X 登录态已失效。'
+    };
+  }
+  if (status >= 200 && status < 300 && isXHost) {
+    return {
+      ...base,
+      ok: false,
+      verified: false,
+      state: 'unverified',
+      httpStatus: status,
+      reason: 'X 首页响应中未包含已登录会话标记，无法确认 Cookie 登录态。'
+    };
+  }
+  return {
+    ...base,
+    ok: false,
+    verified: false,
+    state: 'unknown',
+    httpStatus: status,
+    reason: `X 校验页面返回 HTTP ${status}，无法确认 Cookie 登录态。`
+  };
+}
+
 
 export async function parseTwitter({ url, platform, preferences, parseYtDlp = parseWithYtDlp } = {}) {
   const resolvedPreferences = normalizeParsePreferences(preferences);
@@ -254,8 +477,15 @@ export async function parseTwitter({ url, platform, preferences, parseYtDlp = pa
       // api=syndication overwrites even a successful authenticated GraphQL result.
       await withRuntimeCookieArgs('twitter', async cookieArgs => {
         const args = [...ytdlpDownloadExtraArgs('twitter', cookieArgs.length > 0), ...cookieArgs];
-        parsed = await parseYtDlp(url, args, resolvedPreferences, 'twitter');
-        if (parsed?.items?.length) anonymous = !cookieArgs.length;
+        try {
+          parsed = await parseYtDlp(url, args, resolvedPreferences, 'twitter');
+          if (parsed?.items?.length) anonymous = !cookieArgs.length;
+        } catch (cookieError) {
+          if (!cookieArgs.length || !twitterCookieAuthFailure(cookieError)) throw cookieError;
+          const anonymousArgs = ytdlpDownloadExtraArgs('twitter', false);
+          parsed = await parseYtDlp(url, anonymousArgs, resolvedPreferences, 'twitter');
+          if (parsed?.items?.length) anonymous = true;
+        }
       });
 
       if (parsed?.items?.length) {

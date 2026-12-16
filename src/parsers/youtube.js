@@ -1,4 +1,5 @@
 import { parseWithYtDlp, buildParseResponse, hasCookieFile, normalizeParsePreferences } from './shared.js';
+import { ytdlpExtraArgs } from './ytdlp-platforms.js';
 import { withRuntimeCookieArgs } from '../youtube-cookie-store.js';
 
 export function extractYoutubeId(url = '') {
@@ -33,10 +34,7 @@ export async function parseYoutube({ url, platform, preferences }) {
   try {
     const parsed = await withRuntimeCookieArgs('youtube', cookieArgs => parseWithYtDlp(candidateUrl, [
       ...cookieArgs,
-      '--js-runtimes', 'node:/usr/local/bin/node',
-      '--remote-components', 'ejs:github',
-      '--referer', 'https://www.youtube.com/',
-      '--user-agent', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
+      ...ytdlpExtraArgs('youtube')
     ], resolvedPreferences, 'youtube'));
     const response = buildParseResponse({ parsed, platform, sourceUrl: url, resolvedUrl: candidateUrl, extra: { videoId, parser: 'youtube' } });
     response.items = response.items.map((item, index) => ({

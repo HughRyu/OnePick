@@ -355,6 +355,17 @@ export function readCookieSyncAudit(cookieDir, limit = 100) {
   } catch { return []; }
 }
 
+export function normalizeCookieCloudSourceUpdatedAt(value) {
+  let ms = NaN;
+  if (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value.trim()))) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) ms = numeric > 1e12 ? numeric : numeric * 1000;
+  } else if (typeof value === 'string' && value.trim()) {
+    ms = Date.parse(value);
+  }
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
 export async function syncCookieCloudToFiles({
   config,
   platformDomainMap,
@@ -365,9 +376,10 @@ export async function syncCookieCloudToFiles({
   canCommit = () => true
 }) {
   const parsed = await fetchCookieCloudFn(config);
+  const sourceUpdatedAt = normalizeCookieCloudSourceUpdatedAt(parsed?.update_time);
   const cookieData = parsed && parsed.cookie_data ? parsed.cookie_data : {};
   const byPlatform = mapCookiesToPlatforms(cookieData, platformDomainMap);
-  if (!canCommit()) return { synced: [], skipped: [], stale: true };
+  if (!canCommit()) return { synced: [], skipped: [], stale: true, sourceUpdatedAt };
 
   const synced = [];
   const skipped = [];
@@ -395,7 +407,7 @@ export async function syncCookieCloudToFiles({
       : { count: lines.length };
     const before = platformId === 'youtube' ? cookieFileSummary(filePath, platformId) : null;
     try {
-      if (!canCommit()) return { synced, skipped, stale: true };
+      if (!canCommit()) return { synced, skipped, stale: true, sourceUpdatedAt };
       if (existingCookieFileMoreComplete(platformId, filePath, lines)) {
         const summary = cookieFileSummary(filePath, platformId);
         const reason = '新同步的 YouTube Cookie 缺关键登录态，已保留本地较完整 cookie 文件。';
@@ -417,5 +429,5 @@ export async function syncCookieCloudToFiles({
     }
   }
 
-  return { synced, skipped };
+  return { synced, skipped, sourceUpdatedAt };
 }
